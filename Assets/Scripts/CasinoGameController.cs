@@ -1,7 +1,6 @@
 using System.Collections;
 using UnityEngine;
 using UnityEngine.UI;
-using UnityEngine.InputSystem;
 using TMPro;
 
 public class ShellGameController : MonoBehaviour
@@ -9,58 +8,42 @@ public class ShellGameController : MonoBehaviour
     public enum State { Betting, ShowingBall, Shuffling, PlayerTurn, Resolving, GameOver }
     public State currentState = State.Betting;
 
-    [Header("Actors & Objects")]
-    public Transform[] slots;           // 3 poziții fixe pe masă
-    public ShellCup[] cups;             // Cele 3 pahare
-    public Transform ball;
-    public SpriteRenderer dealerSprite; // Sprite-ul dealerului (opțional pentru schimbare expresie/culoare)
+    [Header("Currency Link")]
+    public CasinoCurrencyAndTrade currency;
 
-    [Header("Game Settings")]
-    public int playerCredits = 500;
-    private int currentBet = 0;
-    private int roundNumber = 1;
-    private int winningCupIndex = 1;
-    private bool dealerCheatedThisRound = false;
+    [Header("Table Objects")]
+    public Transform[] slots;       // 3 poziții fixe (Slot_0, Slot_1, Slot_2)
+    public ShellCup[] cups;         // Cele 3 pahare (Cup_0, Cup_1, Cup_2)
+    public Transform ball;
+
+    [Header("Shuffle Settings")]
+    public int shuffleCount = 8;
+    public float shuffleSpeed = 0.35f; // Mai mic = mai rapid
 
     [Header("UI")]
     public TextMeshProUGUI creditsText;
     public TextMeshProUGUI betText;
     public TextMeshProUGUI dealerDialogueText;
     public Button startButton;
-    public Button catchCheatButton;
+
+    private int currentBet = 0;
+    private int winningCupIndex = 1;
 
     private void Start()
     {
-        catchCheatButton.gameObject.SetActive(false);
+        if (currency != null)
+            currency.OnCreditsChanged += _ => UpdateUI();
+
+        ball.gameObject.SetActive(false);
         UpdateUI();
-        Say("Pune miza pe masă și hai să vedem cât de ager ești.");
-    }
-
-    private void Update()
-    {
-        // Slow-motion (Focus) când playerul ține apăsat Click Dreapta sau Left Shift
-        if (currentState == State.Shuffling)
-        {
-            bool focusHeld = (Mouse.current != null && Mouse.current.rightButton.isPressed) ||
-                             (Keyboard.current != null && Keyboard.current.leftShiftKey.isPressed);
-            Time.timeScale = focusHeld ? 0.4f : 1f;
-        }
-        else
-        {
-            Time.timeScale = 1f;
-        }
-
-        // Acuzare rapidă din Spacebar
-        if (catchCheatButton.gameObject.activeSelf && Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame)
-        {
-            CatchDealerCheating();
-        }
+        Say("Pune miza și apasă Start.");
     }
 
     public void PlaceBet(int amount)
     {
-        if (currentState != State.Betting || playerCredits < amount) return;
-        playerCredits -= amount;
+        if (currentState != State.Betting) return;
+        if (!currency.SpendCredits(amount)) return;
+
         currentBet += amount;
         UpdateUI();
     }
@@ -68,7 +51,7 @@ public class ShellGameController : MonoBehaviour
     public void ResetBet()
     {
         if (currentState != State.Betting) return;
-        playerCredits += currentBet;
+        currency.AddCredits(currentBet);
         currentBet = 0;
         UpdateUI();
     }
@@ -83,54 +66,31 @@ public class ShellGameController : MonoBehaviour
     {
         currentState = State.ShowingBall;
         startButton.interactable = false;
-        catchCheatButton.gameObject.SetActive(false);
 
-        // Escaladare dificultate pe runde
-        int swaps = roundNumber == 1 ? 5 : (roundNumber == 2 ? 9 : 12);
-        float swapSpeed = roundNumber == 1 ? 0.45f : (roundNumber == 2 ? 0.30f : 0.22f);
-        dealerCheatedThisRound = (roundNumber >= 3); // La runda 3 dealerul trișează
-
-        // 1. Paharul din mijloc se ridică și arată mingea
+        // 1. Alege paharul de start (mijloc = index 1) și arată mingea
         winningCupIndex = 1;
         ball.position = slots[winningCupIndex].position;
         ball.gameObject.SetActive(true);
 
         yield return StartCoroutine(cups[winningCupIndex].MoveAndTilt(1.2f, 12f, 0.25f));
-        Say("Uită-te bine. Mingea e aici.");
-        yield return new WaitForSeconds(0.9f);
+        Say("Urmărește mingea.");
+        yield return new WaitForSeconds(0.8f);
 
         yield return StartCoroutine(cups[winningCupIndex].MoveAndTilt(0f, 0f, 0.2f));
         ball.gameObject.SetActive(false);
 
-        // 2. Amestecarea paharelor
+        // 2. Amestecare curată (fără trișat)
         currentState = State.Shuffling;
-        Say("Urmărește paharele... (Ține Click Dreapta pentru Focus)");
-
-        for (int i = 0; i < swaps; i++)
+        for (int i = 0; i < shuffleCount; i++)
         {
             int idxA = Random.Range(0, 3);
             int idxB = (idxA + Random.Range(1, 3)) % 3;
-
-            // La ultima mutare din Runda 3, mingea dispare subtil (dealerul o sustrage)
-            if (dealerCheatedThisRound && i == swaps - 1)
-            {
-                winningCupIndex = -1;
-            }
-
-            yield return StartCoroutine(SwapCups(idxA, idxB, swapSpeed));
+            yield return StartCoroutine(SwapCups(idxA, idxB, shuffleSpeed));
         }
 
         // 3. Rândul playerului
         currentState = State.PlayerTurn;
-        if (dealerCheatedThisRound)
-        {
-            catchCheatButton.gameObject.SetActive(true);
-            Say("Alege un pahar... dacă crezi că știi unde e.");
-        }
-        else
-        {
-            Say("Alege un pahar.");
-        }
+        Say("Unde este mingea?");
     }
 
     private IEnumerator SwapCups(int idxA, int idxB, float duration)
@@ -172,42 +132,34 @@ public class ShellGameController : MonoBehaviour
     public void OnPlayerSelectCup(ShellCup selectedCup)
     {
         if (currentState != State.PlayerTurn) return;
-        catchCheatButton.gameObject.SetActive(false);
-        StartCoroutine(PlayerRevealSequence(selectedCup));
+        StartCoroutine(ResolvePick(selectedCup));
     }
 
-    private IEnumerator PlayerRevealSequence(ShellCup selectedCup)
+    private IEnumerator ResolvePick(ShellCup selectedCup)
     {
         currentState = State.Resolving;
         int pickedIndex = System.Array.IndexOf(cups, selectedCup);
 
-        if (winningCupIndex != -1)
-        {
-            ball.position = slots[winningCupIndex].position;
-            ball.gameObject.SetActive(true);
-        }
+        ball.position = slots[winningCupIndex].position;
+        ball.gameObject.SetActive(true);
 
         yield return StartCoroutine(selectedCup.MoveAndTilt(1.2f, -12f, 0.25f));
 
         if (pickedIndex == winningCupIndex)
         {
-            playerCredits += currentBet * 2;
-            roundNumber++;
-            Say("Ai nimerit-o. Dublu la miza ta.");
+            currency.AddCredits(currentBet * 2);
+            Say("Ai câștigat! Dublu la miză.");
         }
         else
         {
-            Say(dealerCheatedThisRound ? "Ghinion... se pare că nu e aici." : "Greșit. Mingea era dincolo.");
-            if (winningCupIndex != -1)
-            {
-                yield return new WaitForSeconds(0.3f);
-                yield return StartCoroutine(cups[winningCupIndex].MoveAndTilt(1.2f, 12f, 0.25f));
-            }
+            Say("Greșit. Mingea era dincolo.");
+            yield return new WaitForSeconds(0.3f);
+            yield return StartCoroutine(cups[winningCupIndex].MoveAndTilt(1.2f, 12f, 0.25f));
         }
 
         yield return new WaitForSeconds(1.5f);
 
-        // Resetare pahare
+        // Resetare pahare la pozițiile fixe
         for (int i = 0; i < cups.Length; i++)
         {
             cups[i].transform.position = slots[i].position;
@@ -218,10 +170,10 @@ public class ShellGameController : MonoBehaviour
         currentBet = 0;
         UpdateUI();
 
-        if (playerCredits <= 0)
+        if (currency.playerCredits <= 0)
         {
             currentState = State.GameOver;
-            Say("Nu mai ai credite. Joc încheiat.");
+            Say("Nu mai ai credite.");
         }
         else
         {
@@ -230,43 +182,17 @@ public class ShellGameController : MonoBehaviour
         }
     }
 
-    public void CatchDealerCheating()
-    {
-        if (currentState != State.PlayerTurn) return;
-        catchCheatButton.gameObject.SetActive(false);
-        StartCoroutine(CatchCheatSequence());
-    }
-
-    private IEnumerator CatchCheatSequence()
-    {
-        currentState = State.GameOver;
-
-        // Ridică toate cele 3 pahare simultan ca să dovedească faptul că masa e goală
-        foreach (var cup in cups)
-        {
-            StartCoroutine(cup.MoveAndTilt(1.2f, 0f, 0.25f));
-        }
-        yield return new WaitForSeconds(0.4f);
-
-        // Mingea reapare aruncată pe centrul mesei de către dealer
-        ball.position = slots[1].position;
-        ball.gameObject.SetActive(true);
-
-        playerCredits += currentBet * 3;
-        currentBet = 0;
-        UpdateUI();
-
-        Say("M-ai prins... Ochi ageri. Ia-ți banii și premiul, am încheiat aici.");
-    }
-
     private void UpdateUI()
     {
-        if (creditsText) creditsText.text = $"Credite: {playerCredits}";
-        if (betText) betText.text = $"Miză: {currentBet}";
+        if (creditsText && currency != null)
+            creditsText.text = $"Credite: {currency.playerCredits}";
+        if (betText)
+            betText.text = $"Miză: {currentBet}";
     }
 
     private void Say(string message)
     {
-        if (dealerDialogueText) dealerDialogueText.text = message;
+        if (dealerDialogueText)
+            dealerDialogueText.text = message;
     }
 }
